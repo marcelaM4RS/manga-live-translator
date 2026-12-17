@@ -18,6 +18,30 @@ Extensão de navegador (Manifest V3) para **Microsoft Edge** e **Google Chrome**
 
 ---
 
+## 🚀 Como Instalar (Passo a Passo)
+
+1. Baixe a versão mais recente na aba **Releases** (arquivo `.zip`) — ou clique no botão verde **Code > Download ZIP** — e **extraia a pasta** no seu computador.
+2. Abra o navegador e acesse:
+   - **Edge:** `edge://extensions`
+   - **Chrome:** `chrome://extensions`
+3. Ative a opção **Modo do desenvolvedor** (no canto da página).
+4. Clique em **Carregar sem compactação** e selecione a pasta onde estão os arquivos da extensão (`manifest.json`, `background.js`, etc.).
+5. Fixe o ícone do **Manga Live Translator** na barra do navegador para facilitar o acesso.
+
+---
+
+## 🔑 Como Configurar a Chave da API
+
+Cada usuário utiliza a própria chave da API do Google Gemini (o armazenamento é feito **apenas localmente** no navegador via `chrome.storage.local`).
+
+1. Acesse o [Google AI Studio](https://aistudio.google.com/apikey) e gere uma chave de API gratuita.
+2. Clique no ícone do **Manga Live Translator** na barra do navegador.
+3. Escolha o idioma desejado em **Traduzir para**.
+4. Cole sua chave no campo **Chave da API do Gemini** e clique em **Salvar chave**.
+5. Ative o botão para **Ligado** e abra uma página de mangá.
+
+---
+
 ## 📁 Estrutura de Arquivos
 
 ```text
