@@ -24,18 +24,18 @@ async function processar(imageUrl) {
     return { ok: false, erro: "Não foi possível carregar a imagem." };
   }
 
-  const blob = await imgResp.blob();
-  const base64 = await blobParaBase64(blob);
-  const mimeType = blob.type || "image/jpeg";
+  const blobOriginal = await imgResp.blob();
+  const blobOtimizado = await otimizarImagem(blobOriginal, 1280, 0.85);
+  const base64 = await blobParaBase64(blobOtimizado);
+  const mimeType = blobOtimizado.type || "image/jpeg";
 
-  const prompt = `Você é um tradutor de mangás. Encontre todos os balões de fala e caixas de texto nesta página.
-Traduza cada um para ${idioma} de forma natural.
-Não use aspas duplas (") dentro do texto traduzido (se precisar, use aspas simples ').
-Retorne APENAS um array JSON válido neste formato exato:
-[
-  { "box_2d": [ymin, xmin, ymax, xmax], "texto": "tradução aqui" }
-]
-As coordenadas de box_2d devem estar na escala de 0 a 1000.`;
+  const prompt = `Você é um tradutor de mangás. Leia todos os balões de fala e caixas de texto legíveis desta página (ordem de leitura de mangá) e traduza para ${idioma} natural, como em um scan/HQ.
+Regras:
+- Use ortografia correta e natural (ex.: "para", nunca "pára").
+- Se um trecho estiver borrado, cortado ou ilegível demais, omita em vez de inventar sílabas.
+- Não use aspas duplas (") dentro de "texto" (use aspas simples ').
+- Retorne APENAS um array JSON válido: [{"box_2d":[ymin,xmin,ymax,xmax],"texto":"..."}]
+Coordenadas de 0 a 1000, ajustadas ao balão inteiro.`;
 
   const payload = JSON.stringify({
     contents: [{
@@ -45,6 +45,7 @@ As coordenadas de box_2d devem estar na escala de 0 a 1000.`;
       ]
     }],
     generationConfig: {
+      temperature: 0.1,
       responseMimeType: "application/json",
       responseSchema: {
         type: "ARRAY",
@@ -97,13 +98,11 @@ As coordenadas de box_2d devem estar na escala de 0 a 1000.`;
       return { ok: false, erro: "Resposta inválida da IA." };
     }
 
-    // Erros de chave inválida ou sem permissão
     if (apiResp.status === 400 || apiResp.status === 401 || apiResp.status === 403) {
       console.error("[MangaTradutor BG] Erro de chave/permissão:", apiResp.status, json);
       return { ok: false, erro: "Chave da API inválida ou sem permissão." };
     }
 
-    // Limite de requisições (rate limit)
     if (apiResp.status === 429) {
       console.error("[MangaTradutor BG] Limite atingido (429):", json);
       if (tentativa < 2) {
@@ -113,7 +112,6 @@ As coordenadas de box_2d devem estar na escala de 0 a 1000.`;
       return { ok: false, erro: "Limite da API atingido. Aguarde." };
     }
 
-    // Servidor ocupado
     if (apiResp.status === 503 && tentativa < 3) {
       await esperar(2000);
       continue;
@@ -124,6 +122,30 @@ As coordenadas de box_2d devem estar na escala de 0 a 1000.`;
   }
 
   return { ok: false, erro: "Não foi possível traduzir agora." };
+}
+
+async function otimizarImagem(blob, maxLargura = 1280, qualidade = 0.85) {
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const escala = bitmap.width > maxLargura ? maxLargura / bitmap.width : 1;
+    const largura = Math.round(bitmap.width * escala);
+    const altura = Math.round(bitmap.height * escala);
+
+    if (escala === 1 && blob.type === "image/jpeg" && blob.size < 350 * 1024) {
+      bitmap.close();
+      return blob;
+    }
+
+    const canvas = new OffscreenCanvas(largura, altura);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0, largura, altura);
+    bitmap.close();
+
+    return await canvas.convertToBlob({ type: "image/jpeg", quality: qualidade });
+  } catch (err) {
+    console.error("[MangaTradutor BG] Falha ao otimizar imagem, usando original:", err);
+    return blob;
+  }
 }
 
 function esperar(ms) {

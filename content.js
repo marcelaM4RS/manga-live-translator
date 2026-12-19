@@ -13,6 +13,11 @@ let indicadorStatus = null;
 const cachePaginas = new Map();
 const MAX_CACHE = 40;
 
+// Controle de prefetch em segundo plano
+const prefetchesEmAndamento = new Set();
+let prefetchTimer = null;
+let geracaoSessao = 0;
+
 // Carrega o estado inicial
 chrome.storage.local.get(["enabled"], (data) => {
   ativo = Boolean(data.enabled);
@@ -26,7 +31,10 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
 
   if (changes.targetLang) {
+    geracaoSessao++;
     cachePaginas.clear();
+    prefetchesEmAndamento.clear();
+    clearTimeout(prefetchTimer);
     if (ativo) {
       ultimoSrc = "";
       verificarPaginaAtual();
@@ -41,6 +49,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       ultimoSrc = "";
       verificarPaginaAtual();
     } else {
+      geracaoSessao++;
+      prefetchesEmAndamento.clear();
+      clearTimeout(prefetchTimer);
       pararMonitoramento();
       limparTraducao();
       esconderIndicador(0);
@@ -230,7 +241,7 @@ function salvarNoCache(url, blocos) {
   cachePaginas.set(url, blocos);
 }
 
-function encontrarPaginaVisivel() {
+function listarPaginasCandidatas() {
   const imagens = Array.from(document.querySelectorAll("img"));
 
   const candidatas = imagens.filter((img) => {
@@ -239,13 +250,51 @@ function encontrarPaginaVisivel() {
     return rect.width >= 200 && rect.height >= 200;
   });
 
-  if (!candidatas.length) return null;
-
   return candidatas.sort((a, b) => {
     const ra = a.getBoundingClientRect();
     const rb = b.getBoundingClientRect();
     return rb.width * rb.height - ra.width * ra.height;
-  })[0];
+  });
+}
+
+function encontrarPaginaVisivel() {
+  const candidatas = listarPaginasCandidatas();
+  return candidatas.length ? candidatas[0] : null;
+}
+
+function agendarPrefetchProximaPagina(paginaAtualSrc) {
+  clearTimeout(prefetchTimer);
+  if (!ativo) return;
+
+  const sessaoAtual = geracaoSessao;
+  prefetchTimer = setTimeout(() => {
+    if (!ativo || sessaoAtual !== geracaoSessao) return;
+
+    const candidatas = listarPaginasCandidatas();
+    const proximaImg = candidatas.find((img) => {
+      const src = img.currentSrc || img.src;
+      if (!src || src === paginaAtualSrc) return false;
+      if (cachePaginas.has(src) || prefetchesEmAndamento.has(src)) return false;
+      return img.complete && img.naturalWidth > 0;
+    });
+
+    if (!proximaImg) return;
+
+    const proximaSrc = proximaImg.currentSrc || proximaImg.src;
+    prefetchesEmAndamento.add(proximaSrc);
+
+    chrome.runtime.sendMessage(
+      { action: "processarImagem", url: proximaSrc },
+      (resposta) => {
+        prefetchesEmAndamento.delete(proximaSrc);
+        if (!ativo || sessaoAtual !== geracaoSessao) return;
+        if (chrome.runtime.lastError || !resposta || resposta.ok === false) return;
+
+        const blocos = Array.isArray(resposta.blocos) ? resposta.blocos : [];
+        salvarNoCache(proximaSrc, blocos);
+      }
+    );
+  }, 800);
 }
 
 function verificarPaginaAtual() {
@@ -280,7 +329,6 @@ function traduzirPagina(img, currentSrc) {
   if (!ativo) return;
   limparTraducao();
 
-  // Usa o cache se a página já foi traduzida nesta sessão
   if (cachePaginas.has(currentSrc)) {
     const blocosCache = cachePaginas.get(currentSrc);
     if (blocosCache.length > 0) {
@@ -288,15 +336,17 @@ function traduzirPagina(img, currentSrc) {
       blocosAtuais = blocosCache;
       desenharTraducao();
     }
+    agendarPrefetchProximaPagina(currentSrc);
     return;
   }
 
   mostrarIndicador("Traduzindo...", "#38bdf8");
+  const sessaoAtual = geracaoSessao;
 
   chrome.runtime.sendMessage(
     { action: "processarImagem", url: currentSrc },
     (resposta) => {
-      if (!ativo) {
+      if (!ativo || sessaoAtual !== geracaoSessao) {
         esconderIndicador(0);
         return;
       }
@@ -321,6 +371,7 @@ function traduzirPagina(img, currentSrc) {
 
       if (!blocos.length) {
         esconderIndicador(0);
+        agendarPrefetchProximaPagina(currentSrc);
         return;
       }
 
@@ -335,9 +386,34 @@ function traduzirPagina(img, currentSrc) {
         blocosAtuais = blocos;
         desenharTraducao();
         esconderIndicador(0);
+        agendarPrefetchProximaPagina(currentSrc);
       }
     }
   );
+}
+
+function filtrarBlocos(blocos) {
+  return blocos
+    .filter((b) => {
+      if (!b?.box_2d || !Array.isArray(b.box_2d) || b.box_2d.length !== 4) return false;
+      const texto = String(b.texto || "").trim();
+      if (!texto) return false;
+      const [ymin, xmin, ymax, xmax] = b.box_2d;
+      return (xmax - xmin) >= 35 && (ymax - ymin) >= 25;
+    })
+    .filter((b, i, arr) => {
+      // Remove caixas quase idênticas/sobrepostas dentro do mesmo balão
+      const [y1, x1, y2, x2] = b.box_2d;
+      return !arr.some((outro, j) => {
+        if (j === i) return false;
+        const [oy1, ox1, oy2, ox2] = outro.box_2d;
+        const contido = x1 >= ox1 - 15 && y1 >= oy1 - 15 && x2 <= ox2 + 15 && y2 <= oy2 + 15;
+        if (!contido) return false;
+        const areaA = (x2 - x1) * (y2 - y1);
+        const areaB = (ox2 - ox1) * (oy2 - oy1);
+        return areaA < areaB || (areaA === areaB && j < i);
+      });
+    });
 }
 
 function desenharTraducao() {
@@ -349,9 +425,9 @@ function desenharTraducao() {
 
   if (!imagemAtual || !blocosAtuais.length) return;
 
-  blocosAtuais.forEach(({ box_2d, texto }) => {
-    if (!box_2d || !texto || !Array.isArray(box_2d) || box_2d.length !== 4) return;
+  const blocosLimpos = filtrarBlocos(blocosAtuais);
 
+  blocosLimpos.forEach(({ box_2d, texto }) => {
     const balao = document.createElement("div");
     balao.className = "manga-tradutor-balao";
     balao.textContent = texto;
@@ -359,11 +435,11 @@ function desenharTraducao() {
 
     Object.assign(balao.style, {
       position: "fixed",
-      backgroundColor: "rgba(255, 255, 255, 0.97)",
+      backgroundColor: "rgba(255, 255, 255, 0.99)",
       color: "#000",
       fontFamily: "'Comic Sans MS', 'Arial', sans-serif",
       fontWeight: "bold",
-      lineHeight: "1.15",
+      lineHeight: "1.12",
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
@@ -371,6 +447,8 @@ function desenharTraducao() {
       padding: "4px",
       boxSizing: "border-box",
       borderRadius: "8px",
+      border: "1px solid rgba(15, 23, 42, 0.18)",
+      boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
       overflow: "hidden",
       wordBreak: "break-word",
       pointerEvents: "none"
